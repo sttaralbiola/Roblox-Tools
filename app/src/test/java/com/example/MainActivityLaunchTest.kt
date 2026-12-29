@@ -3,6 +3,7 @@ package com.example
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,18 +27,19 @@ class MainActivityLaunchTest {
     // Tools tab + every sub-tab
     composeRule.onNodeWithTag("nav_tools").performClick()
     composeRule.waitForIdle()
-    composeRule.onNodeWithTag("tools_tab_economy").performClick()
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("tools_tab_friends").performClick()
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("tools_tab_requests").performClick()
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("tools_tab_groups").performClick()
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("tools_tab_utils").performClick()
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("tools_tab_lookup").performClick()
-    composeRule.waitForIdle()
+    listOf(
+      "tools_tab_economy",
+      "tools_tab_friends",
+      "tools_tab_following",
+      "tools_tab_requests",
+      "tools_tab_groups",
+      "tools_tab_protected",
+      "tools_tab_utils",
+      "tools_tab_lookup",
+    ).forEach { tag ->
+      composeRule.onNodeWithTag(tag).performScrollTo().performClick()
+      composeRule.waitForIdle()
+    }
 
     // Changers, Auto, Safety, Vault
     composeRule.onNodeWithTag("nav_changers").performClick()

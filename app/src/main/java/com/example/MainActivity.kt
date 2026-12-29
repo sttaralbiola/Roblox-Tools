@@ -84,6 +84,7 @@ private fun RbxForgeRoot(vm: RbxForgeViewModel = viewModel()) {
   val automationRules by vm.automationRules.collectAsStateWithLifecycle()
   val actionLogs by vm.actionLogs.collectAsStateWithLifecycle()
   val bioPresets by vm.bioPresets.collectAsStateWithLifecycle()
+  val protectedItems by vm.protectedItems.collectAsStateWithLifecycle()
 
   // Handle back button on secondary tabs to return to Vault home
   BackHandler(enabled = uiState.selectedTab != AppTab.VAULT && !uiState.showConnectSheet && !uiState.showWarningModal) {
@@ -133,6 +134,7 @@ private fun RbxForgeRoot(vm: RbxForgeViewModel = viewModel()) {
 
           AppTab.TOOLS -> ToolsScreen(
             uiState = uiState,
+            protectedItems = protectedItems,
             vm = vm,
             onOpenConnect = { vm.openConnectSheet() },
           )

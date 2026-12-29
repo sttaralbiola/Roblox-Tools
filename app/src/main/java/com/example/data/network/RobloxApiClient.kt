@@ -5,6 +5,7 @@ import com.example.data.model.ApiResult
 import com.example.data.model.AssetDetails
 import com.example.data.model.BadgeInfo
 import com.example.data.model.BirthdateInfo
+import com.example.data.model.FollowingInfo
 import com.example.data.model.FriendInfo
 import com.example.data.model.FriendRequestInfo
 import com.example.data.model.GameDetails
@@ -35,6 +36,7 @@ import org.json.JSONObject
 class RobloxApiClient {
   private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
   private val cachedCsrfToken = AtomicReference<String?>(null)
+  private val lastRetryAfterSeconds = AtomicReference<Int?>(null)
 
   private val client = OkHttpClient.Builder()
     .connectTimeout(15, TimeUnit.SECONDS)
@@ -63,11 +65,15 @@ class RobloxApiClient {
         root.optString("message").takeIf { it.isNotBlank() }
       }
     }.getOrNull()
+    val retrySec = lastRetryAfterSeconds.get()
     return when {
+      code == 429 && retrySec != null && retrySec > 0 ->
+        "Rate Limited (429): Too many requests. Wait about ${retrySec}s before trying again."
+      code == 429 ->
+        "Rate Limited (429): Roblox throttled this request. Wait 1–2 minutes or update directly on roblox.com."
       !apiMessage.isNullOrBlank() -> "HTTP $code: $apiMessage"
-      code == 401 -> "Unauthorized (401): Cookie invalid or expired."
-      code == 403 -> "Forbidden (403): Challenge, CSRF, or permission required."
-      code == 429 -> "Rate Limited (429): Slow down requests."
+      code == 401 -> "Unauthorized (401): Session expired. Please sign in again."
+      code == 403 -> "Forbidden (403): Verification challenge, CSRF, or permission required."
       code == 404 -> "Not Found (404): Resource does not exist."
       else -> "Request failed (HTTP $code)."
     }
@@ -108,14 +114,21 @@ class RobloxApiClient {
 
     val isMutation = method != "GET"
     val firstCsrf = if (isMutation) cachedCsrfToken.get() else null
+    lastRetryAfterSeconds.set(null)
     client.newCall(buildRequest(firstCsrf)).execute().use { response ->
       val body = response.body?.string().orEmpty()
       val headerCsrf = response.header("x-csrf-token")
+      if (response.code == 429) {
+        lastRetryAfterSeconds.set(response.header("Retry-After")?.trim()?.toIntOrNull())
+      }
       if (isMutation && response.code == 403 && !headerCsrf.isNullOrBlank()) {
         cachedCsrfToken.set(headerCsrf)
         client.newCall(buildRequest(headerCsrf)).execute().use { retryResponse ->
           val retryBody = retryResponse.body?.string().orEmpty()
           retryResponse.header("x-csrf-token")?.let { cachedCsrfToken.set(it) }
+          if (retryResponse.code == 429) {
+            lastRetryAfterSeconds.set(retryResponse.header("Retry-After")?.trim()?.toIntOrNull())
+          }
           return retryResponse.code to retryBody
         }
       }
@@ -557,31 +570,10 @@ class RobloxApiClient {
     }
   }
 
-  suspend fun updateGender(cookie: String, genderCode: Int): ApiResult<String> = safeCall {
-    // 1=Unknown, 2=Male, 3=Female
-    val payload = JSONObject().put("gender", genderCode).toString()
-    val (code, body) = executeWithOptionalCsrf(
-      url = "https://accountinformation.roblox.com/v1/gender",
-      method = "POST",
-      jsonBody = payload,
-      cookie = cookie,
-    )
-    if (code in 200..299) {
-      val label = when (genderCode) {
-        2 -> "Male"
-        3 -> "Female"
-        else -> "Unspecified"
-      }
-      ApiResult.Success("Account gender set to $label.")
-    } else {
-      ApiResult.Error(sanitizeError(code, body), code)
-    }
-  }
-
   suspend fun updateInventoryPrivacy(cookie: String, privacyLevel: String): ApiResult<String> = safeCall {
-    val payload = JSONObject().put("inventoryPrivacy", privacyLevel).toString()
+    val payload = JSONObject().put("whoCanSeeMyInventory", privacyLevel).toString()
     val (code, body) = executeWithOptionalCsrf(
-      url = "https://accountsettings.roblox.com/v1/inventory-privacy",
+      url = "https://apis.roblox.com/user-settings-api/v1/user-settings",
       method = "POST",
       jsonBody = payload,
       cookie = cookie,
@@ -589,7 +581,7 @@ class RobloxApiClient {
     if (code in 200..299) {
       ApiResult.Success("Inventory privacy updated to $privacyLevel.")
     } else {
-      ApiResult.Error(sanitizeError(code, body), code)
+      detectChallengeError(code, body)
     }
   }
 
@@ -604,7 +596,7 @@ class RobloxApiClient {
     if (code in 200..299) {
       ApiResult.Success("Trade privacy updated to $privacyLevel.")
     } else {
-      ApiResult.Error(sanitizeError(code, body), code)
+      detectChallengeError(code, body)
     }
   }
 
@@ -819,7 +811,40 @@ class RobloxApiClient {
       cookie = cookie,
     )
     if (code in 200..299) ApiResult.Success("Left group $groupId.")
-    else ApiResult.Error(sanitizeError(code, body), code)
+    else detectChallengeError(code, body)
+  }
+
+  suspend fun fetchFollowings(cookie: String, userId: Long): ApiResult<List<FollowingInfo>> = safeCall {
+    val (code, body) = executeWithOptionalCsrf(
+      url = "https://friends.roblox.com/v1/users/$userId/followings?sortOrder=Desc&limit=100",
+      cookie = cookie,
+    )
+    if (code !in 200..299) return@safeCall detectChallengeError(code, body)
+    val data = JSONObject(body).optJSONArray("data") ?: JSONArray()
+    val raw = mutableListOf<FollowingInfo>()
+    for (i in 0 until data.length()) {
+      val item = data.getJSONObject(i)
+      raw += FollowingInfo(
+        userId = item.optLong("id", 0L),
+        username = item.optString("name", "Unknown"),
+        displayName = item.optString("displayName", item.optString("name", "Unknown")),
+        isBanned = item.optBoolean("isBanned", false),
+        avatarUrl = "",
+      )
+    }
+    val avatars = fetchHeadshotUrls(raw.take(100).map { it.userId })
+    ApiResult.Success(raw.map { it.copy(avatarUrl = avatars[it.userId].orEmpty()) })
+  }
+
+  suspend fun unfollowUser(cookie: String, targetUserId: Long): ApiResult<String> = safeCall {
+    val (code, body) = executeWithOptionalCsrf(
+      url = "https://friends.roblox.com/v1/users/$targetUserId/unfollow",
+      method = "POST",
+      jsonBody = "{}",
+      cookie = cookie,
+    )
+    if (code in 200..299) ApiResult.Success("Unfollowed user $targetUserId.")
+    else detectChallengeError(code, body)
   }
 
   suspend fun fetchUserBadges(userId: Long): ApiResult<List<BadgeInfo>> = safeCall {
@@ -956,6 +981,7 @@ class RobloxApiClient {
   }
 
   private fun detectChallengeError(code: Int, body: String): ApiResult.Error {
+    val retrySec = if (code == 429) (lastRetryAfterSeconds.get() ?: 60) else null
     val msg = sanitizeError(code, body)
     val isChallenge = code == 403 && (
       body.contains("challenge", ignoreCase = true) ||
@@ -964,9 +990,14 @@ class RobloxApiClient {
         body.contains("password", ignoreCase = true)
       )
     return ApiResult.Error(
-      message = if (isChallenge) "$msg — Open roblox.com Account Settings to complete verification/2FA if prompted." else msg,
+      message = when {
+        isChallenge -> "$msg — Open roblox.com Account Settings to complete verification/2FA if prompted."
+        code == 429 -> "$msg Wait for cooldown or update directly in roblox.com Account Settings."
+        else -> msg
+      },
       httpCode = code,
-      challengeRequired = isChallenge,
+      challengeRequired = isChallenge || code == 429,
+      retryAfterSeconds = retrySec,
     )
   }
 
@@ -1113,26 +1144,14 @@ class RobloxApiClient {
   }
 
   suspend fun updateAppChatPrivacy(cookie: String, privacy: String): ApiResult<String> = safeCall {
-    val payload = JSONObject().put("appChatPrivacy", privacy).toString()
+    val payload = JSONObject().put("whoCanChatWithMeInApp", privacy).toString()
     val (code, body) = executeWithOptionalCsrf(
-      url = "https://accountsettings.roblox.com/v1/app-chat-privacy",
+      url = "https://apis.roblox.com/user-settings-api/v1/user-settings",
       method = "POST",
       jsonBody = payload,
       cookie = cookie,
     )
     if (code in 200..299) ApiResult.Success("App chat privacy updated to $privacy.")
-    else detectChallengeError(code, body)
-  }
-
-  suspend fun updateGameChatPrivacy(cookie: String, privacy: String): ApiResult<String> = safeCall {
-    val payload = JSONObject().put("gameChatPrivacy", privacy).toString()
-    val (code, body) = executeWithOptionalCsrf(
-      url = "https://accountsettings.roblox.com/v1/game-chat-privacy",
-      method = "POST",
-      jsonBody = payload,
-      cookie = cookie,
-    )
-    if (code in 200..299) ApiResult.Success("Game chat privacy updated to $privacy.")
     else detectChallengeError(code, body)
   }
 

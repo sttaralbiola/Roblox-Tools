@@ -7,6 +7,8 @@ import com.example.RbxForgeApp
 import com.example.data.local.ActionLogEntity
 import com.example.data.local.AutomationRuleEntity
 import com.example.data.local.BioPresetEntity
+import com.example.data.local.ProtectedItemEntity
+import com.example.data.local.RbxForgeDatabase
 import com.example.data.local.SavedAccountEntity
 import com.example.data.model.AccountSnapshot
 import com.example.data.model.ApiResult
@@ -14,6 +16,7 @@ import com.example.data.model.AssetDetails
 import com.example.data.model.BadgeInfo
 import com.example.data.model.BirthdateInfo
 import com.example.data.model.CookieInspection
+import com.example.data.model.FollowingInfo
 import com.example.data.model.FriendInfo
 import com.example.data.model.FriendRequestInfo
 import com.example.data.model.GameDetails
@@ -75,6 +78,8 @@ data class MainUiState(
   val lastChallengeHint: Boolean = false,
   val currentBirthdate: BirthdateInfo? = null,
   val birthdateLoading: Boolean = false,
+  val birthdateCooldownSeconds: Int = 0,
+  val lastBirthdateRateLimited: Boolean = false,
   val socialLinks: SocialLinksInfo? = null,
   val activeSnapshot: AccountSnapshot? = null,
   val isConnecting: Boolean = false,
@@ -142,6 +147,10 @@ data class MainUiState(
   val groups: List<GroupMembership> = emptyList(),
   val groupsError: String? = null,
 
+  val followingsLoading: Boolean = false,
+  val followings: List<FollowingInfo> = emptyList(),
+  val followingsError: String? = null,
+
   val outfitsLoading: Boolean = false,
   val outfits: List<OutfitInfo> = emptyList(),
   val outfitsError: String? = null,
@@ -183,8 +192,13 @@ class RbxForgeViewModel(application: Application) : AndroidViewModel(application
     db.bioPresetDao().observePresets()
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+  val protectedItems: StateFlow<List<ProtectedItemEntity>> =
+    db.protectedItemDao().observeAll()
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
   private var automationLoopJob: Job? = null
   private var bulkJob: Job? = null
+  private var birthdateCooldownJob: Job? = null
   private val bioRotationIndex = ConcurrentHashMap<String, Int>()
   private val lastTickSeconds = ConcurrentHashMap<String, Long>()
 
@@ -246,6 +260,39 @@ class RbxForgeViewModel(application: Application) : AndroidViewModel(application
         id = RULE_SALES_WATCH,
         title = "Robux Sales Watcher",
         description = "Checks recent incoming Robux sales via economy API and logs new transactions.",
+        isEnabled = false,
+        intervalSeconds = 240,
+        configText = "",
+        lastRunAt = 0L,
+        runCount = 0,
+        lastStatus = "Idle",
+      ),
+      AutomationRuleEntity(
+        id = RULE_AUTO_UNFRIEND,
+        title = "Auto-Unfriend Unprotected",
+        description = "Removes up to 3 friends per cycle. Always skips Protected Users. Auto-pauses on 429.",
+        isEnabled = false,
+        intervalSeconds = 180,
+        configText = "",
+        lastRunAt = 0L,
+        runCount = 0,
+        lastStatus = "Idle",
+      ),
+      AutomationRuleEntity(
+        id = RULE_AUTO_UNFOLLOW,
+        title = "Auto-Unfollow Unprotected",
+        description = "Unfollows up to 3 users per cycle. Always skips Protected Following. Auto-pauses on 429.",
+        isEnabled = false,
+        intervalSeconds = 180,
+        configText = "",
+        lastRunAt = 0L,
+        runCount = 0,
+        lastStatus = "Idle",
+      ),
+      AutomationRuleEntity(
+        id = RULE_AUTO_LEAVE_GROUPS,
+        title = "Auto-Leave Unprotected Groups",
+        description = "Leaves up to 2 groups per cycle. Skips Protected Groups & owned groups (rank 255).",
         isEnabled = false,
         intervalSeconds = 240,
         configText = "",
@@ -445,10 +492,12 @@ class RbxForgeViewModel(application: Application) : AndroidViewModel(application
               friends = emptyList(),
               friendRequests = emptyList(),
               groups = emptyList(),
+              followings = emptyList(),
               outfits = emptyList(),
               currentBirthdate = null,
               socialLinks = null,
               lastChallengeHint = false,
+              lastBirthdateRateLimited = false,
             )
           }
           val mode = if (persistEncrypted) "encrypted local vault" else "memory-only session"
@@ -490,6 +539,7 @@ class RbxForgeViewModel(application: Application) : AndroidViewModel(application
               friends = emptyList(),
               friendRequests = emptyList(),
               groups = emptyList(),
+              followings = emptyList(),
               outfits = emptyList(),
             )
           }
@@ -519,6 +569,7 @@ class RbxForgeViewModel(application: Application) : AndroidViewModel(application
             friends = emptyList(),
             friendRequests = emptyList(),
             groups = emptyList(),
+            followings = emptyList(),
             outfits = emptyList(),
           )
         }
@@ -580,6 +631,7 @@ class RbxForgeViewModel(application: Application) : AndroidViewModel(application
               friends = emptyList(),
               friendRequests = emptyList(),
               groups = emptyList(),
+              followings = emptyList(),
               outfits = emptyList(),
             )
           }
@@ -610,6 +662,7 @@ class RbxForgeViewModel(application: Application) : AndroidViewModel(application
           friends = emptyList(),
           friendRequests = emptyList(),
           groups = emptyList(),
+          followings = emptyList(),
           outfits = emptyList(),
           cookieInspection = null,
           bulkProgress = BulkProgress(),
@@ -734,12 +787,19 @@ class RbxForgeViewModel(application: Application) : AndroidViewModel(application
     val (_, cookie) = getActiveCookieOrNotify() ?: return
     if (_uiState.value.bulkProgress.running) return
     bulkJob = viewModelScope.launch {
+      val protectedIds = db.protectedItemDao().getIdsByType(RbxForgeDatabase.TYPE_USER).toSet()
+      val filtered = targets.filterNot { it.userId in protectedIds }
+      val skipped = targets.size - filtered.size
+      if (filtered.isEmpty()) {
+        notifyUser("All selected friends are Protected.")
+        return@launch
+      }
       var done = 0
       var failed = 0
       _uiState.update {
-        it.copy(bulkProgress = BulkProgress(true, "Bulk Unfriend", 0, targets.size, 0))
+        it.copy(bulkProgress = BulkProgress(true, "Bulk Unfriend", 0, filtered.size, 0))
       }
-      for (f in targets) {
+      for (f in filtered) {
         if (!isActive) break
         when (val res = api.unfriendUser(cookie, f.userId)) {
           is ApiResult.Success -> {
@@ -750,21 +810,22 @@ class RbxForgeViewModel(application: Application) : AndroidViewModel(application
             failed++
             log("WARN", "BULK", "friends/unfriend", "@${f.username}: ${res.message}")
             if (res.httpCode == 429) {
-              notifyUser("Rate limited (429). Stopping bulk queue.", isError = true)
+              notifyUser(res.message, isError = true)
               break
             }
           }
         }
         done++
         _uiState.update {
-          it.copy(bulkProgress = BulkProgress(true, "Bulk Unfriend", done, targets.size, failed))
+          it.copy(bulkProgress = BulkProgress(true, "Bulk Unfriend", done, filtered.size, failed))
         }
-        delay(1_200L) // Safe rate-limit throttle
+        delay(1_400L) // Safe rate-limit throttle
       }
       _uiState.update {
-        it.copy(bulkProgress = BulkProgress(false, "Bulk Unfriend", done, targets.size, failed))
+        it.copy(bulkProgress = BulkProgress(false, "Bulk Unfriend", done, filtered.size, failed))
       }
-      notifyUser("Bulk unfriend finished: $done processed, $failed failed.")
+      val skipNote = if (skipped > 0) ", $skipped protected skipped" else ""
+      notifyUser("Bulk unfriend done: $done processed, $failed failed$skipNote.")
     }
   }
 
@@ -873,6 +934,11 @@ class RbxForgeViewModel(application: Application) : AndroidViewModel(application
   fun leaveGroup(group: GroupMembership) {
     val (uid, cookie) = getActiveCookieOrNotify() ?: return
     viewModelScope.launch {
+      val protectedIds = db.protectedItemDao().getIdsByType(RbxForgeDatabase.TYPE_GROUP).toSet()
+      if (group.groupId in protectedIds) {
+        notifyUser("\"${group.name}\" is Protected. Remove shield first to leave.", isError = true)
+        return@launch
+      }
       when (val res = api.leaveGroup(cookie, group.groupId, uid)) {
         is ApiResult.Success -> {
           _uiState.update { st -> st.copy(groups = st.groups.filterNot { it.groupId == group.groupId }) }
@@ -884,6 +950,222 @@ class RbxForgeViewModel(application: Application) : AndroidViewModel(application
           log("ERR", "TOOLS", "groups/leave", res.message)
         }
       }
+    }
+  }
+
+  fun bulkLeaveGroups(targets: List<GroupMembership>) {
+    if (targets.isEmpty()) return
+    val (uid, cookie) = getActiveCookieOrNotify() ?: return
+    if (_uiState.value.bulkProgress.running) return
+    bulkJob = viewModelScope.launch {
+      val protectedIds = db.protectedItemDao().getIdsByType(RbxForgeDatabase.TYPE_GROUP).toSet()
+      val filtered = targets.filterNot { it.groupId in protectedIds || it.roleRank >= 255 }
+      val skipped = targets.size - filtered.size
+      if (filtered.isEmpty()) {
+        notifyUser("All selected groups are Protected or owned by you.")
+        return@launch
+      }
+      var done = 0
+      var failed = 0
+      _uiState.update { it.copy(bulkProgress = BulkProgress(true, "Bulk Leave Groups", 0, filtered.size, 0)) }
+      for (g in filtered) {
+        if (!isActive) break
+        when (val res = api.leaveGroup(cookie, g.groupId, uid)) {
+          is ApiResult.Success -> {
+            _uiState.update { st -> st.copy(groups = st.groups.filterNot { it.groupId == g.groupId }) }
+            log("OK", "BULK", "groups/leave", "Left ${g.name}")
+          }
+          is ApiResult.Error -> {
+            failed++
+            log("WARN", "BULK", "groups/leave", "${g.name}: ${res.message}")
+            if (res.httpCode == 429) {
+              notifyUser(res.message, isError = true)
+              break
+            }
+          }
+        }
+        done++
+        _uiState.update { it.copy(bulkProgress = BulkProgress(true, "Bulk Leave Groups", done, filtered.size, failed)) }
+        delay(1_600L)
+      }
+      _uiState.update { it.copy(bulkProgress = BulkProgress(false, "Bulk Leave Groups", done, filtered.size, failed)) }
+      val skipNote = if (skipped > 0) ", $skipped protected/owned skipped" else ""
+      notifyUser("Bulk leave done: $done processed, $failed failed$skipNote.")
+    }
+  }
+
+  // ---------- Following Manager ----------
+
+  fun loadFollowings() {
+    val (uid, cookie) = getActiveCookieOrNotify() ?: return
+    viewModelScope.launch {
+      _uiState.update { it.copy(followingsLoading = true, followingsError = null) }
+      when (val res = api.fetchFollowings(cookie, uid)) {
+        is ApiResult.Success -> {
+          _uiState.update { it.copy(followingsLoading = false, followings = res.data) }
+          log("OK", "TOOLS", "friends/followings", "Loaded ${res.data.size} following.")
+        }
+        is ApiResult.Error -> {
+          _uiState.update { it.copy(followingsLoading = false, followingsError = res.message) }
+        }
+      }
+    }
+  }
+
+  fun unfollowSingle(target: FollowingInfo) {
+    val (_, cookie) = getActiveCookieOrNotify() ?: return
+    viewModelScope.launch {
+      val protectedIds = db.protectedItemDao().getIdsByType(RbxForgeDatabase.TYPE_FOLLOWING).toSet()
+      if (target.userId in protectedIds) {
+        notifyUser("@${target.username} is Protected. Remove shield first.", isError = true)
+        return@launch
+      }
+      when (val res = api.unfollowUser(cookie, target.userId)) {
+        is ApiResult.Success -> {
+          _uiState.update { st -> st.copy(followings = st.followings.filterNot { it.userId == target.userId }) }
+          notifyUser("Unfollowed @${target.username}")
+          log("OK", "TOOLS", "friends/unfollow", "Unfollowed @${target.username}")
+        }
+        is ApiResult.Error -> {
+          notifyUser(res.message, isError = true)
+          log("ERR", "TOOLS", "friends/unfollow", res.message)
+        }
+      }
+    }
+  }
+
+  fun bulkUnfollow(targets: List<FollowingInfo>) {
+    if (targets.isEmpty()) return
+    val (_, cookie) = getActiveCookieOrNotify() ?: return
+    if (_uiState.value.bulkProgress.running) return
+    bulkJob = viewModelScope.launch {
+      val protectedIds = db.protectedItemDao().getIdsByType(RbxForgeDatabase.TYPE_FOLLOWING).toSet()
+      val filtered = targets.filterNot { it.userId in protectedIds }
+      val skipped = targets.size - filtered.size
+      if (filtered.isEmpty()) {
+        notifyUser("All selected following are Protected.")
+        return@launch
+      }
+      var done = 0
+      var failed = 0
+      _uiState.update { it.copy(bulkProgress = BulkProgress(true, "Bulk Unfollow", 0, filtered.size, 0)) }
+      for (u in filtered) {
+        if (!isActive) break
+        when (val res = api.unfollowUser(cookie, u.userId)) {
+          is ApiResult.Success -> {
+            _uiState.update { st -> st.copy(followings = st.followings.filterNot { it.userId == u.userId }) }
+            log("OK", "BULK", "friends/unfollow", "Unfollowed @${u.username}")
+          }
+          is ApiResult.Error -> {
+            failed++
+            log("WARN", "BULK", "friends/unfollow", "@${u.username}: ${res.message}")
+            if (res.httpCode == 429) {
+              notifyUser(res.message, isError = true)
+              break
+            }
+          }
+        }
+        done++
+        _uiState.update { it.copy(bulkProgress = BulkProgress(true, "Bulk Unfollow", done, filtered.size, failed)) }
+        delay(1_400L)
+      }
+      _uiState.update { it.copy(bulkProgress = BulkProgress(false, "Bulk Unfollow", done, filtered.size, failed)) }
+      val skipNote = if (skipped > 0) ", $skipped protected skipped" else ""
+      notifyUser("Bulk unfollow done: $done processed, $failed failed$skipNote.")
+    }
+  }
+
+  // ---------- Protected Whitelist ----------
+
+  fun toggleProtectUser(userId: Long, username: String, displayName: String) {
+    viewModelScope.launch {
+      val existing = db.protectedItemDao().getIdsByType(RbxForgeDatabase.TYPE_USER)
+      if (userId in existing) {
+        db.protectedItemDao().delete(RbxForgeDatabase.TYPE_USER, userId)
+        notifyUser("Unprotected friend @$username")
+      } else {
+        db.protectedItemDao().upsert(
+          ProtectedItemEntity(
+            itemType = RbxForgeDatabase.TYPE_USER,
+            itemId = userId,
+            label = displayName.ifBlank { username },
+            subtitle = "@$username",
+            addedAt = System.currentTimeMillis(),
+          )
+        )
+        notifyUser("Protected friend @$username")
+      }
+    }
+  }
+
+  fun toggleProtectGroup(groupId: Long, name: String, roleName: String) {
+    viewModelScope.launch {
+      val existing = db.protectedItemDao().getIdsByType(RbxForgeDatabase.TYPE_GROUP)
+      if (groupId in existing) {
+        db.protectedItemDao().delete(RbxForgeDatabase.TYPE_GROUP, groupId)
+        notifyUser("Unprotected group \"$name\"")
+      } else {
+        db.protectedItemDao().upsert(
+          ProtectedItemEntity(
+            itemType = RbxForgeDatabase.TYPE_GROUP,
+            itemId = groupId,
+            label = name,
+            subtitle = "Role: $roleName",
+            addedAt = System.currentTimeMillis(),
+          )
+        )
+        notifyUser("Protected group \"$name\"")
+      }
+    }
+  }
+
+  fun toggleProtectFollowing(userId: Long, username: String, displayName: String) {
+    viewModelScope.launch {
+      val existing = db.protectedItemDao().getIdsByType(RbxForgeDatabase.TYPE_FOLLOWING)
+      if (userId in existing) {
+        db.protectedItemDao().delete(RbxForgeDatabase.TYPE_FOLLOWING, userId)
+        notifyUser("Unprotected following @$username")
+      } else {
+        db.protectedItemDao().upsert(
+          ProtectedItemEntity(
+            itemType = RbxForgeDatabase.TYPE_FOLLOWING,
+            itemId = userId,
+            label = displayName.ifBlank { username },
+            subtitle = "@$username",
+            addedAt = System.currentTimeMillis(),
+          )
+        )
+        notifyUser("Protected following @$username")
+      }
+    }
+  }
+
+  fun addProtectedManual(itemType: String, itemId: Long, label: String) {
+    viewModelScope.launch {
+      db.protectedItemDao().upsert(
+        ProtectedItemEntity(
+          itemType = itemType,
+          itemId = itemId,
+          label = label.ifBlank { "ID $itemId" },
+          subtitle = "ID $itemId",
+          addedAt = System.currentTimeMillis(),
+        )
+      )
+      notifyUser("Added to Protected list.")
+    }
+  }
+
+  fun removeProtectedItem(itemType: String, itemId: Long) {
+    viewModelScope.launch {
+      db.protectedItemDao().delete(itemType, itemId)
+      notifyUser("Removed from Protected list.")
+    }
+  }
+
+  fun clearProtectedByType(itemType: String) {
+    viewModelScope.launch {
+      db.protectedItemDao().clearType(itemType)
+      notifyUser("Cleared Protected $itemType list.")
     }
   }
 
@@ -1060,7 +1342,23 @@ class RbxForgeViewModel(application: Application) : AndroidViewModel(application
     )
   }
 
+  private fun startBirthdateCooldown(seconds: Int) {
+    val safeSec = seconds.coerceIn(15, 300)
+    birthdateCooldownJob?.cancel()
+    birthdateCooldownJob = viewModelScope.launch {
+      for (remaining in safeSec downTo 1) {
+        _uiState.update { it.copy(birthdateCooldownSeconds = remaining) }
+        delay(1_000L)
+      }
+      _uiState.update { it.copy(birthdateCooldownSeconds = 0) }
+    }
+  }
+
   private fun executeUpdateBirthdate(month: Int, day: Int, year: Int, password: String) {
+    if (_uiState.value.birthdateCooldownSeconds > 0) {
+      notifyUser("Cooldown active (${_uiState.value.birthdateCooldownSeconds}s left) to avoid HTTP 429.", isError = true)
+      return
+    }
     val (_, cookie) = getActiveCookieOrNotify() ?: return
     viewModelScope.launch {
       _uiState.update { it.copy(changerBusy = true) }
@@ -1072,21 +1370,27 @@ class RbxForgeViewModel(application: Application) : AndroidViewModel(application
               passwordPrompt = null,
               currentBirthdate = com.example.data.model.BirthdateInfo(month, day, year),
               lastChallengeHint = false,
+              lastBirthdateRateLimited = false,
             )
           }
           notifyUser(res.data)
           log("OK", "ACCOUNT", "birthdate", "Updated account birthdate.")
         }
         is ApiResult.Error -> {
+          val hit429 = res.httpCode == 429
+          if (hit429) {
+            startBirthdateCooldown(res.retryAfterSeconds ?: 60)
+          }
           _uiState.update {
             it.copy(
               changerBusy = false,
               passwordPrompt = null,
               lastChallengeHint = res.challengeRequired,
+              lastBirthdateRateLimited = hit429,
             )
           }
           notifyUser(res.message, isError = true)
-          log("ERR", "ACCOUNT", "birthdate", res.message)
+          log(if (hit429) "WARN" else "ERR", "ACCOUNT", "birthdate", res.message)
         }
       }
     }
@@ -1269,25 +1573,7 @@ class RbxForgeViewModel(application: Application) : AndroidViewModel(application
         is ApiResult.Success -> {
           _uiState.update { it.copy(changerBusy = false) }
           notifyUser(res.data)
-          log("OK", "CHANGER", "app-chat-privacy", res.data)
-        }
-        is ApiResult.Error -> {
-          _uiState.update { it.copy(changerBusy = false, lastChallengeHint = res.challengeRequired) }
-          notifyUser(res.message, isError = true)
-        }
-      }
-    }
-  }
-
-  fun updateGameChatPrivacy(level: String) {
-    val (_, cookie) = getActiveCookieOrNotify() ?: return
-    viewModelScope.launch {
-      _uiState.update { it.copy(changerBusy = true) }
-      when (val res = api.updateGameChatPrivacy(cookie, level)) {
-        is ApiResult.Success -> {
-          _uiState.update { it.copy(changerBusy = false) }
-          notifyUser(res.data)
-          log("OK", "CHANGER", "game-chat-privacy", res.data)
+          log("OK", "CHANGER", "user-settings/app-chat", res.data)
         }
         is ApiResult.Error -> {
           _uiState.update { it.copy(changerBusy = false, lastChallengeHint = res.challengeRequired) }
@@ -1342,25 +1628,6 @@ class RbxForgeViewModel(application: Application) : AndroidViewModel(application
           _uiState.update { it.copy(changerBusy = false) }
           notifyUser(res.message, isError = true)
           log("ERR", "CHANGER", "users/display-names", res.message)
-        }
-      }
-    }
-  }
-
-  fun updateGender(genderCode: Int) {
-    val (_, cookie) = getActiveCookieOrNotify() ?: return
-    viewModelScope.launch {
-      _uiState.update { it.copy(changerBusy = true) }
-      when (val res = api.updateGender(cookie, genderCode)) {
-        is ApiResult.Success -> {
-          _uiState.update { it.copy(changerBusy = false) }
-          notifyUser(res.data)
-          log("OK", "CHANGER", "accountinformation/gender", res.data)
-        }
-        is ApiResult.Error -> {
-          _uiState.update { it.copy(changerBusy = false) }
-          notifyUser(res.message, isError = true)
-          log("ERR", "CHANGER", "accountinformation/gender", res.message)
         }
       }
     }
@@ -1687,6 +1954,117 @@ class RbxForgeViewModel(application: Application) : AndroidViewModel(application
         }
       }
 
+      RULE_AUTO_UNFRIEND -> {
+        val protectedIds = db.protectedItemDao().getIdsByType(RbxForgeDatabase.TYPE_USER).toSet()
+        when (val res = api.fetchFriends(cookie, uid)) {
+          is ApiResult.Success -> {
+            val targets = res.data.filterNot { it.userId in protectedIds }.take(3)
+            var removed = 0
+            var hit429 = false
+            for (f in targets) {
+              when (val ur = api.unfriendUser(cookie, f.userId)) {
+                is ApiResult.Success -> {
+                  removed++
+                  _uiState.update { st -> st.copy(friends = st.friends.filterNot { it.userId == f.userId }) }
+                }
+                is ApiResult.Error -> {
+                  if (ur.httpCode == 429) {
+                    hit429 = true
+                    break
+                  }
+                }
+              }
+              delay(1_400L)
+            }
+            if (hit429) {
+              db.automationRuleDao().upsert(rule.copy(isEnabled = false, lastRunAt = now, runCount = rule.runCount + 1, lastStatus = "Paused (429)"))
+              log("WARN", "AUTO", "auto_unfriend", "Paused due to HTTP 429 rate limit.")
+              return
+            }
+            statusSummary = if (targets.isEmpty()) "All friends protected" else "Removed $removed/${targets.size}"
+            log("OK", "AUTO", "auto_unfriend", "Run complete: $statusSummary")
+          }
+          is ApiResult.Error -> {
+            statusSummary = "Error (${res.httpCode})"
+            log("ERR", "AUTO", "auto_unfriend", res.message)
+          }
+        }
+      }
+
+      RULE_AUTO_UNFOLLOW -> {
+        val protectedIds = db.protectedItemDao().getIdsByType(RbxForgeDatabase.TYPE_FOLLOWING).toSet()
+        when (val res = api.fetchFollowings(cookie, uid)) {
+          is ApiResult.Success -> {
+            val targets = res.data.filterNot { it.userId in protectedIds }.take(3)
+            var removed = 0
+            var hit429 = false
+            for (u in targets) {
+              when (val ur = api.unfollowUser(cookie, u.userId)) {
+                is ApiResult.Success -> {
+                  removed++
+                  _uiState.update { st -> st.copy(followings = st.followings.filterNot { it.userId == u.userId }) }
+                }
+                is ApiResult.Error -> {
+                  if (ur.httpCode == 429) {
+                    hit429 = true
+                    break
+                  }
+                }
+              }
+              delay(1_400L)
+            }
+            if (hit429) {
+              db.automationRuleDao().upsert(rule.copy(isEnabled = false, lastRunAt = now, runCount = rule.runCount + 1, lastStatus = "Paused (429)"))
+              log("WARN", "AUTO", "auto_unfollow", "Paused due to HTTP 429 rate limit.")
+              return
+            }
+            statusSummary = if (targets.isEmpty()) "All following protected" else "Unfollowed $removed/${targets.size}"
+            log("OK", "AUTO", "auto_unfollow", "Run complete: $statusSummary")
+          }
+          is ApiResult.Error -> {
+            statusSummary = "Error (${res.httpCode})"
+            log("ERR", "AUTO", "auto_unfollow", res.message)
+          }
+        }
+      }
+
+      RULE_AUTO_LEAVE_GROUPS -> {
+        val protectedIds = db.protectedItemDao().getIdsByType(RbxForgeDatabase.TYPE_GROUP).toSet()
+        when (val res = api.fetchGroups(cookie, uid)) {
+          is ApiResult.Success -> {
+            val targets = res.data.filterNot { it.groupId in protectedIds || it.roleRank >= 255 }.take(2)
+            var left = 0
+            var hit429 = false
+            for (g in targets) {
+              when (val lr = api.leaveGroup(cookie, g.groupId, uid)) {
+                is ApiResult.Success -> {
+                  left++
+                  _uiState.update { st -> st.copy(groups = st.groups.filterNot { it.groupId == g.groupId }) }
+                }
+                is ApiResult.Error -> {
+                  if (lr.httpCode == 429) {
+                    hit429 = true
+                    break
+                  }
+                }
+              }
+              delay(1_600L)
+            }
+            if (hit429) {
+              db.automationRuleDao().upsert(rule.copy(isEnabled = false, lastRunAt = now, runCount = rule.runCount + 1, lastStatus = "Paused (429)"))
+              log("WARN", "AUTO", "auto_leave_groups", "Paused due to HTTP 429 rate limit.")
+              return
+            }
+            statusSummary = if (targets.isEmpty()) "All groups protected" else "Left $left/${targets.size}"
+            log("OK", "AUTO", "auto_leave_groups", "Run complete: $statusSummary")
+          }
+          is ApiResult.Error -> {
+            statusSummary = "Error (${res.httpCode})"
+            log("ERR", "AUTO", "auto_leave_groups", res.message)
+          }
+        }
+      }
+
       else -> statusSummary = "Unknown"
     }
 
@@ -1706,6 +2084,7 @@ class RbxForgeViewModel(application: Application) : AndroidViewModel(application
     super.onCleared()
     automationLoopJob?.cancel()
     bulkJob?.cancel()
+    birthdateCooldownJob?.cancel()
   }
 
   companion object {
@@ -1714,5 +2093,8 @@ class RbxForgeViewModel(application: Application) : AndroidViewModel(application
     const val RULE_BIO_ROTATOR = "bio_rotator"
     const val RULE_SESSION_MONITOR = "session_monitor"
     const val RULE_SALES_WATCH = "sales_watch"
+    const val RULE_AUTO_UNFRIEND = "auto_unfriend_unprotected"
+    const val RULE_AUTO_UNFOLLOW = "auto_unfollow_unprotected"
+    const val RULE_AUTO_LEAVE_GROUPS = "auto_leave_unprotected_groups"
   }
 }

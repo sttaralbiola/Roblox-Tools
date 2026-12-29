@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PersonSearch
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Verified
@@ -73,6 +74,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.data.local.ProtectedItemEntity
+import com.example.data.local.RbxForgeDatabase
 import com.example.data.model.FriendInfo
 import com.example.data.model.GroupMembership
 import com.example.ui.components.ObsidianCard
@@ -109,14 +112,17 @@ private enum class ToolsSubTab(val label: String) {
   LOOKUP("Lookup"),
   ECONOMY("Economy"),
   FRIENDS("Friends"),
+  FOLLOWING("Following"),
   REQUESTS("Requests"),
   GROUPS("Groups"),
+  PROTECTED("Protected"),
   UTILS("Utils"),
 }
 
 @Composable
 fun ToolsScreen(
   uiState: MainUiState,
+  protectedItems: List<ProtectedItemEntity>,
   vm: RbxForgeViewModel,
   onOpenConnect: () -> Unit,
   modifier: Modifier = Modifier,
@@ -135,7 +141,7 @@ fun ToolsScreen(
       color = SilverText,
     )
     Text(
-      text = "Public lookups, cookie managers, bulk cleaners & calculators",
+      text = "Public lookups, bulk cleaners, protected whitelist & calculators",
       style = MaterialTheme.typography.bodySmall,
       color = AshDim,
     )
@@ -181,9 +187,11 @@ fun ToolsScreen(
       when (tab) {
         ToolsSubTab.LOOKUP -> LookupToolsSection(uiState, vm)
         ToolsSubTab.ECONOMY -> EconomyLedgerSection(uiState, vm, onOpenConnect)
-        ToolsSubTab.FRIENDS -> FriendsManagerSection(uiState, vm, onOpenConnect)
+        ToolsSubTab.FRIENDS -> FriendsManagerSection(uiState, protectedItems, vm, onOpenConnect)
+        ToolsSubTab.FOLLOWING -> FollowingManagerSection(uiState, protectedItems, vm, onOpenConnect)
         ToolsSubTab.REQUESTS -> RequestsManagerSection(uiState, vm, onOpenConnect)
-        ToolsSubTab.GROUPS -> GroupsManagerSection(uiState, vm, onOpenConnect)
+        ToolsSubTab.GROUPS -> GroupsManagerSection(uiState, protectedItems, vm, onOpenConnect)
+        ToolsSubTab.PROTECTED -> ProtectedWhitelistSection(protectedItems, vm)
         ToolsSubTab.UTILS -> LocalAndPingUtilsSection(uiState, vm)
       }
     }
@@ -514,16 +522,20 @@ private fun LookupToolsSection(uiState: MainUiState, vm: RbxForgeViewModel) {
 @Composable
 private fun FriendsManagerSection(
   uiState: MainUiState,
+  protectedItems: List<ProtectedItemEntity>,
   vm: RbxForgeViewModel,
   onOpenConnect: () -> Unit,
 ) {
   if (uiState.activeSnapshot == null) {
     CookieRequiredEmptyCard(
       title = "Friends Manager Locked",
-      body = "Sign in on roblox.com inside the app to inspect friends and run safe throttled bulk unfriends.",
+      body = "Sign in on roblox.com inside the app to inspect friends, protect favorites, and run safe throttled bulk unfriends.",
       onConnect = onOpenConnect,
     )
     return
+  }
+  val protectedIds = remember(protectedItems) {
+    protectedItems.filter { it.itemType == RbxForgeDatabase.TYPE_USER }.map { it.itemId }.toSet()
   }
   var search by remember { mutableStateOf("") }
   val selectedIds = remember { mutableStateListOf<Long>() }
@@ -531,6 +543,9 @@ private fun FriendsManagerSection(
     uiState.friends.filter {
       search.isBlank() || it.username.contains(search, true) || it.displayName.contains(search, true)
     }
+  }
+  val selectableFiltered = remember(filtered, protectedIds) {
+    filtered.filterNot { it.userId in protectedIds }
   }
 
   LazyColumn(
@@ -544,7 +559,7 @@ private fun FriendsManagerSection(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          SectionHeader("Friends Cleaner", "${uiState.friends.size} loaded • Throttled 1.2s/req", modifier = Modifier.weight(1f))
+          SectionHeader("Friends Cleaner", "${uiState.friends.size} loaded • ${protectedIds.size} protected", modifier = Modifier.weight(1f))
           ObsidianSecondaryButton(
             text = if (uiState.friendsLoading) "Loading" else "Load",
             icon = Icons.Rounded.Refresh,
@@ -560,6 +575,26 @@ private fun FriendsManagerSection(
           label = "Filter username or display name",
           leadingIcon = { Icon(Icons.Rounded.Search, null, tint = AshDim, modifier = Modifier.size(18.dp)) },
         )
+        if (filtered.isNotEmpty() && !uiState.bulkProgress.running) {
+          Spacer(Modifier.height(10.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ObsidianSecondaryButton(
+              text = "Select All (${selectableFiltered.size})",
+              enabled = selectableFiltered.isNotEmpty(),
+              onClick = {
+                selectedIds.clear()
+                selectedIds.addAll(selectableFiltered.map { it.userId })
+              },
+              modifier = Modifier.weight(1f),
+              testTag = "select_all_friends_btn",
+            )
+            ObsidianSecondaryButton(
+              text = "Clear (${selectedIds.size})",
+              enabled = selectedIds.isNotEmpty(),
+              onClick = { selectedIds.clear() },
+            )
+          }
+        }
         if (selectedIds.isNotEmpty() || uiState.bulkProgress.running) {
           Spacer(Modifier.height(10.dp))
           if (uiState.bulkProgress.running) {
@@ -634,21 +669,31 @@ private fun FriendsManagerSection(
     } else {
       items(filtered.size, key = { filtered[it].userId }) { idx ->
         val f: FriendInfo = filtered[idx]
-        val checked = f.userId in selectedIds
+        val isProtected = f.userId in protectedIds
+        val checked = f.userId in selectedIds && !isProtected
         Row(
           modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(if (checked) SlateElevated else GraphiteCard)
-            .border(1.dp, if (checked) ChromeHighlight else SteelBorder, RoundedCornerShape(14.dp))
-            .clickable {
+            .border(
+              1.dp,
+              when {
+                isProtected -> StatusEmerald.copy(alpha = 0.55f)
+                checked -> ChromeHighlight
+                else -> SteelBorder
+              },
+              RoundedCornerShape(14.dp),
+            )
+            .clickable(enabled = !isProtected) {
               if (checked) selectedIds.remove(f.userId) else selectedIds.add(f.userId)
             }
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = 6.dp, vertical = 8.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Checkbox(
             checked = checked,
+            enabled = !isProtected,
             onCheckedChange = {
               if (it) selectedIds.add(f.userId) else selectedIds.remove(f.userId)
             },
@@ -670,10 +715,32 @@ private fun FriendsManagerSection(
           Spacer(Modifier.width(10.dp))
           Column(modifier = Modifier.weight(1f)) {
             Text(f.displayName, style = MaterialTheme.typography.titleSmall, color = SilverText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("@${f.username}${if (f.isBanned) " • Terminated" else ""}", style = MaterialTheme.typography.labelSmall, color = if (f.isBanned) DangerCrimson else AshDim)
+            Text(
+              "@${f.username}${if (isProtected) " • Protected" else if (f.isBanned) " • Terminated" else ""}",
+              style = MaterialTheme.typography.labelSmall,
+              color = if (isProtected) StatusEmerald else if (f.isBanned) DangerCrimson else AshDim,
+            )
           }
-          IconButton(onClick = { vm.unfriendSingle(f) }) {
-            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Unfriend ${f.username}", tint = DangerCrimson, modifier = Modifier.size(20.dp))
+          IconButton(
+            onClick = {
+              selectedIds.remove(f.userId)
+              vm.toggleProtectUser(f.userId, f.username, f.displayName)
+            },
+          ) {
+            Icon(
+              Icons.Rounded.Shield,
+              contentDescription = if (isProtected) "Unprotect ${f.username}" else "Protect ${f.username}",
+              tint = if (isProtected) StatusEmerald else AshDim,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+          IconButton(enabled = !isProtected, onClick = { vm.unfriendSingle(f) }) {
+            Icon(
+              Icons.Rounded.DeleteOutline,
+              contentDescription = "Unfriend ${f.username}",
+              tint = if (isProtected) AshDim.copy(alpha = 0.4f) else DangerCrimson,
+              modifier = Modifier.size(20.dp),
+            )
           }
         }
       }
@@ -798,18 +865,34 @@ private fun RequestsManagerSection(
 @Composable
 private fun GroupsManagerSection(
   uiState: MainUiState,
+  protectedItems: List<ProtectedItemEntity>,
   vm: RbxForgeViewModel,
   onOpenConnect: () -> Unit,
 ) {
   if (uiState.activeSnapshot == null) {
     CookieRequiredEmptyCard(
       title = "Groups Manager Locked",
-      body = "Sign in on roblox.com inside the app to inspect group memberships, ranks, and leave groups cleanly.",
+      body = "Sign in on roblox.com inside the app to inspect group memberships, protect groups, and bulk leave cleanly.",
       onConnect = onOpenConnect,
     )
     return
   }
+  val protectedIds = remember(protectedItems) {
+    protectedItems.filter { it.itemType == RbxForgeDatabase.TYPE_GROUP }.map { it.itemId }.toSet()
+  }
+  var search by remember { mutableStateOf("") }
+  val selectedIds = remember { mutableStateListOf<Long>() }
   var pendingLeave by remember { mutableStateOf<GroupMembership?>(null) }
+  var confirmBulkLeave by remember { mutableStateOf(false) }
+
+  val filtered = remember(uiState.groups, search) {
+    uiState.groups.filter {
+      search.isBlank() || it.name.contains(search, true) || it.roleName.contains(search, true)
+    }
+  }
+  val selectableFiltered = remember(filtered, protectedIds) {
+    filtered.filterNot { it.groupId in protectedIds || it.roleRank >= 255 }
+  }
 
   LazyColumn(
     contentPadding = PaddingValues(bottom = 112.dp),
@@ -822,7 +905,7 @@ private fun GroupsManagerSection(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          SectionHeader("Joined Groups", "${uiState.groups.size} communities loaded", modifier = Modifier.weight(1f))
+          SectionHeader("Joined Groups", "${uiState.groups.size} loaded • ${protectedIds.size} protected", modifier = Modifier.weight(1f))
           ObsidianSecondaryButton(
             text = if (uiState.groupsLoading) "..." else "Load",
             icon = Icons.Rounded.Groups,
@@ -831,6 +914,63 @@ private fun GroupsManagerSection(
             testTag = "load_groups_btn",
           )
         }
+        Spacer(Modifier.height(10.dp))
+        ObsidianTextField(
+          value = search,
+          onValueChange = { search = it },
+          label = "Filter group name or role",
+          leadingIcon = { Icon(Icons.Rounded.Search, null, tint = AshDim, modifier = Modifier.size(18.dp)) },
+        )
+        if (filtered.isNotEmpty() && !uiState.bulkProgress.running) {
+          Spacer(Modifier.height(10.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ObsidianSecondaryButton(
+              text = "Select All (${selectableFiltered.size})",
+              enabled = selectableFiltered.isNotEmpty(),
+              onClick = {
+                selectedIds.clear()
+                selectedIds.addAll(selectableFiltered.map { it.groupId })
+              },
+              modifier = Modifier.weight(1f),
+              testTag = "select_all_groups_btn",
+            )
+            ObsidianSecondaryButton(
+              text = "Clear (${selectedIds.size})",
+              enabled = selectedIds.isNotEmpty(),
+              onClick = { selectedIds.clear() },
+            )
+          }
+        }
+        if (selectedIds.isNotEmpty() || uiState.bulkProgress.running) {
+          Spacer(Modifier.height(10.dp))
+          if (uiState.bulkProgress.running) {
+            val pct = if (uiState.bulkProgress.total > 0) uiState.bulkProgress.completed.toFloat() / uiState.bulkProgress.total else 0f
+            Text("${uiState.bulkProgress.taskLabel}: ${uiState.bulkProgress.completed}/${uiState.bulkProgress.total}", style = MaterialTheme.typography.labelSmall, color = SilverText)
+            Spacer(Modifier.height(6.dp))
+            LinearProgressIndicator(progress = { pct }, color = PlatinumAccent, trackColor = SlateElevated, modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)))
+            Spacer(Modifier.height(8.dp))
+            ObsidianSecondaryButton(
+              text = "Stop Queue",
+              icon = Icons.Rounded.Stop,
+              tint = DangerCrimson,
+              borderColor = DangerCrimsonBorder,
+              containerColor = DangerCrimsonContainer,
+              onClick = { vm.stopBulkTask() },
+              modifier = Modifier.fillMaxWidth(),
+            )
+          } else {
+            ObsidianSecondaryButton(
+              text = "Leave Selected (${selectedIds.size})",
+              icon = Icons.AutoMirrored.Rounded.ExitToApp,
+              tint = DangerCrimson,
+              borderColor = DangerCrimsonBorder,
+              containerColor = DangerCrimsonContainer,
+              onClick = { confirmBulkLeave = true },
+              modifier = Modifier.fillMaxWidth(),
+              testTag = "bulk_leave_groups_btn",
+            )
+          }
+        }
         uiState.groupsError?.let {
           Spacer(Modifier.height(8.dp))
           Text(it, style = MaterialTheme.typography.bodySmall, color = DangerCrimson)
@@ -838,24 +978,46 @@ private fun GroupsManagerSection(
       }
     }
 
-    if (uiState.groups.isEmpty() && !uiState.groupsLoading) {
+    if (filtered.isEmpty() && !uiState.groupsLoading) {
       item {
         ObsidianCard {
-          Text("Tap Load to fetch all Roblox groups joined by your account.", style = MaterialTheme.typography.bodyMedium, color = AshDim)
+          Text("Tap Load to fetch joined Roblox groups. Tap the shield icon to protect a group from bulk/auto leave. Owned groups (Rank 255) are automatically protected.", style = MaterialTheme.typography.bodyMedium, color = AshDim)
         }
       }
     } else {
-      items(uiState.groups.size, key = { uiState.groups[it].groupId }) { idx ->
-        val g = uiState.groups[idx]
+      items(filtered.size, key = { filtered[it].groupId }) { idx ->
+        val g = filtered[idx]
+        val isOwner = g.roleRank >= 255
+        val isProtected = g.groupId in protectedIds || isOwner
+        val checked = g.groupId in selectedIds && !isProtected
         Row(
           modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(GraphiteCard)
-            .border(1.dp, SteelBorder, RoundedCornerShape(14.dp))
-            .padding(12.dp),
+            .background(if (checked) SlateElevated else GraphiteCard)
+            .border(
+              1.dp,
+              when {
+                isProtected -> StatusEmerald.copy(alpha = 0.55f)
+                checked -> ChromeHighlight
+                else -> SteelBorder
+              },
+              RoundedCornerShape(14.dp),
+            )
+            .clickable(enabled = !isProtected) {
+              if (checked) selectedIds.remove(g.groupId) else selectedIds.add(g.groupId)
+            }
+            .padding(horizontal = 6.dp, vertical = 8.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
+          Checkbox(
+            checked = checked,
+            enabled = !isProtected,
+            onCheckedChange = {
+              if (it) selectedIds.add(g.groupId) else selectedIds.remove(g.groupId)
+            },
+            colors = CheckboxDefaults.colors(checkedColor = PlatinumAccent, checkmarkColor = ObsidianVoid),
+          )
           Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
               Text(g.name, style = MaterialTheme.typography.titleSmall, color = SilverText, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -864,10 +1026,35 @@ private fun GroupsManagerSection(
                 Icon(Icons.Rounded.Verified, null, tint = PlatinumAccent, modifier = Modifier.size(14.dp))
               }
             }
-            Text("Role: ${g.roleName} (Rank ${g.roleRank}) • ${formatCompactNumber(g.memberCount)} members", style = MaterialTheme.typography.labelSmall, color = AshDim)
+            Text(
+              "Role: ${g.roleName} (${g.roleRank})${if (isOwner) " • Owned" else if (isProtected) " • Protected" else ""} • ${formatCompactNumber(g.memberCount)}",
+              style = MaterialTheme.typography.labelSmall,
+              color = if (isProtected) StatusEmerald else AshDim,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
           }
-          IconButton(onClick = { pendingLeave = g }) {
-            Icon(Icons.AutoMirrored.Rounded.ExitToApp, contentDescription = "Leave ${g.name}", tint = DangerCrimson, modifier = Modifier.size(20.dp))
+          IconButton(
+            enabled = !isOwner,
+            onClick = {
+              selectedIds.remove(g.groupId)
+              vm.toggleProtectGroup(g.groupId, g.name, g.roleName)
+            },
+          ) {
+            Icon(
+              Icons.Rounded.Shield,
+              contentDescription = if (isProtected) "Protected group" else "Protect ${g.name}",
+              tint = if (isProtected) StatusEmerald else AshDim,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+          IconButton(enabled = !isProtected, onClick = { pendingLeave = g }) {
+            Icon(
+              Icons.AutoMirrored.Rounded.ExitToApp,
+              contentDescription = "Leave ${g.name}",
+              tint = if (isProtected) AshDim.copy(alpha = 0.4f) else DangerCrimson,
+              modifier = Modifier.size(20.dp),
+            )
           }
         }
       }
@@ -892,6 +1079,31 @@ private fun GroupsManagerSection(
       },
       dismissButton = {
         TextButton(onClick = { pendingLeave = null }) { Text("Cancel", color = TitaniumMuted) }
+      },
+    )
+  }
+
+  if (confirmBulkLeave) {
+    val count = selectedIds.size
+    AlertDialog(
+      onDismissRequest = { confirmBulkLeave = false },
+      containerColor = CarbonBase,
+      titleContentColor = SilverText,
+      textContentColor = TitaniumMuted,
+      title = { Text("Leave $count Groups?") },
+      text = { Text("Runs safely at 1.6s per request, skips Protected and owned groups, and stops automatically on HTTP 429.") },
+      confirmButton = {
+        TextButton(onClick = {
+          confirmBulkLeave = false
+          val targets = uiState.groups.filter { it.groupId in selectedIds }
+          selectedIds.clear()
+          vm.bulkLeaveGroups(targets)
+        }) {
+          Text("Leave Groups", color = DangerCrimson, fontWeight = FontWeight.Bold)
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { confirmBulkLeave = false }) { Text("Cancel", color = TitaniumMuted) }
       },
     )
   }

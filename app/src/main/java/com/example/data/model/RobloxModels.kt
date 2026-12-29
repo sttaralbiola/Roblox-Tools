@@ -166,6 +166,14 @@ data class PingResult(
   val reachable: Boolean,
 )
 
+data class FollowingInfo(
+  val userId: Long,
+  val username: String,
+  val displayName: String,
+  val isBanned: Boolean,
+  val avatarUrl: String,
+)
+
 data class BirthdateInfo(
   val birthMonth: Int,
   val birthDay: Int,
@@ -186,5 +194,6 @@ sealed interface ApiResult<out T> {
     val message: String,
     val httpCode: Int = 0,
     val challengeRequired: Boolean = false,
+    val retryAfterSeconds: Int? = null,
   ) : ApiResult<Nothing>
 }

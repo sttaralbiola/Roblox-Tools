@@ -262,17 +262,8 @@ fun ChangersScreen(
       item {
         StaggeredEntrance(delayMillis = 80) {
           ObsidianCard {
-            SectionHeader("Account & Privacy Changers", "Instant accountsettings & gender API toggles")
+            SectionHeader("Account & Privacy Changers", "Modern user-settings-api & trade privacy controls")
             Spacer(Modifier.height(12.dp))
-            Text("Profile Gender", style = MaterialTheme.typography.labelSmall, color = AshDim)
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              ObsidianSecondaryButton("Male", { vm.updateGender(2) }, Modifier.weight(1f), enabled = !uiState.changerBusy)
-              ObsidianSecondaryButton("Female", { vm.updateGender(3) }, Modifier.weight(1f), enabled = !uiState.changerBusy)
-              ObsidianSecondaryButton("Hidden", { vm.updateGender(1) }, Modifier.weight(1f), enabled = !uiState.changerBusy)
-            }
-
-            Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
               Icon(Icons.Rounded.PrivacyTip, null, tint = TitaniumMuted, modifier = Modifier.size(15.dp))
               Spacer(Modifier.width(6.dp))

@@ -211,11 +211,46 @@ fun BirthdayChangerCard(uiState: MainUiState, vm: RbxForgeViewModel) {
       }
     }
 
+    AnimatedVisibility(visible = uiState.birthdateCooldownSeconds > 0 || uiState.lastBirthdateRateLimited) {
+      Column(
+        modifier = Modifier
+          .padding(top = 10.dp)
+          .fillMaxWidth()
+          .clip(RoundedCornerShape(12.dp))
+          .background(DangerCrimsonContainer)
+          .border(1.dp, DangerCrimsonBorder, RoundedCornerShape(12.dp))
+          .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Text(
+          text = if (uiState.birthdateCooldownSeconds > 0) {
+            "HTTP 429 Cooldown: wait ${uiState.birthdateCooldownSeconds}s before retrying."
+          } else {
+            "Tip: Roblox heavily rate-limits the legacy birthdate API (429)."
+          },
+          style = MaterialTheme.typography.titleSmall,
+          color = DangerCrimson,
+        )
+        Text(
+          text = "Don't spam retries — repeated requests extend the limit. Wait for the cooldown or update safely inside official roblox.com Account Settings below.",
+          style = MaterialTheme.typography.bodySmall,
+          color = SilverText.copy(alpha = 0.88f),
+        )
+        ObsidianSecondaryButton(
+          text = "Open roblox.com Account Info",
+          icon = Icons.Rounded.OpenInBrowser,
+          onClick = { vm.openAccountSettingsWebView() },
+          modifier = Modifier.fillMaxWidth(),
+        )
+      }
+    }
+
     Spacer(Modifier.height(10.dp))
+    val onCooldown = uiState.birthdateCooldownSeconds > 0
     PlatinumActionButton(
-      text = "Update Birthdate (Password Req.)",
+      text = if (onCooldown) "Cooldown (${uiState.birthdateCooldownSeconds}s)" else "Update Birthdate (Password Req.)",
       icon = Icons.Rounded.Cake,
-      enabled = is13Plus && !uiState.changerBusy,
+      enabled = is13Plus && !uiState.changerBusy && !onCooldown,
       onClick = { vm.requestUpdateBirthdate(m!!, d!!, y!!) },
       modifier = Modifier.fillMaxWidth(),
       testTag = "submit_birthdate_btn",
@@ -388,15 +423,6 @@ fun SocialAndChatPrivacyCard(uiState: MainUiState, vm: RbxForgeViewModel) {
     Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       listOf("AllUsers" to "Everyone", "Friends" to "Friends", "NoOne" to "Off").forEach { (code, label) ->
         ObsidianSecondaryButton(label, enabled = !uiState.changerBusy, onClick = { vm.updateAppChatPrivacy(code) })
-      }
-    }
-
-    Spacer(Modifier.height(10.dp))
-    Text("In-Game Chat Privacy", style = MaterialTheme.typography.labelSmall, color = AshDim)
-    Spacer(Modifier.height(6.dp))
-    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      listOf("AllUsers" to "Everyone", "Friends" to "Friends", "NoOne" to "Off").forEach { (code, label) ->
-        ObsidianSecondaryButton(label, enabled = !uiState.changerBusy, onClick = { vm.updateGameChatPrivacy(code) })
       }
     }
 

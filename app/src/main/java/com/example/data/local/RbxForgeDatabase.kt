@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "saved_accounts")
@@ -53,6 +55,18 @@ data class BioPresetEntity(
   val label: String,
   val content: String,
   val createdAt: Long,
+)
+
+@Entity(
+  tableName = "protected_items",
+  primaryKeys = ["itemType", "itemId"],
+)
+data class ProtectedItemEntity(
+  val itemType: String, // "USER", "GROUP", "FOLLOWING"
+  val itemId: Long,
+  val label: String,
+  val subtitle: String,
+  val addedAt: Long,
 )
 
 @Dao
@@ -118,14 +132,36 @@ interface BioPresetDao {
   suspend fun clearAll()
 }
 
+@Dao
+interface ProtectedItemDao {
+  @Query("SELECT * FROM protected_items ORDER BY addedAt DESC")
+  fun observeAll(): Flow<List<ProtectedItemEntity>>
+
+  @Query("SELECT itemId FROM protected_items WHERE itemType = :type")
+  suspend fun getIdsByType(type: String): List<Long>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsert(item: ProtectedItemEntity)
+
+  @Query("DELETE FROM protected_items WHERE itemType = :type AND itemId = :id")
+  suspend fun delete(type: String, id: Long)
+
+  @Query("DELETE FROM protected_items WHERE itemType = :type")
+  suspend fun clearType(type: String)
+
+  @Query("DELETE FROM protected_items")
+  suspend fun clearAll()
+}
+
 @Database(
   entities = [
     SavedAccountEntity::class,
     AutomationRuleEntity::class,
     ActionLogEntity::class,
     BioPresetEntity::class,
+    ProtectedItemEntity::class,
   ],
-  version = 1,
+  version = 2,
   exportSchema = false,
 )
 abstract class RbxForgeDatabase : RoomDatabase() {
@@ -133,8 +169,30 @@ abstract class RbxForgeDatabase : RoomDatabase() {
   abstract fun automationRuleDao(): AutomationRuleDao
   abstract fun actionLogDao(): ActionLogDao
   abstract fun bioPresetDao(): BioPresetDao
+  abstract fun protectedItemDao(): ProtectedItemDao
 
   companion object {
+    const val TYPE_USER = "USER"
+    const val TYPE_GROUP = "GROUP"
+    const val TYPE_FOLLOWING = "FOLLOWING"
+
+    private val MIGRATION_1_2 = object : Migration(1, 2) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS protected_items (
+            itemType TEXT NOT NULL,
+            itemId INTEGER NOT NULL,
+            label TEXT NOT NULL,
+            subtitle TEXT NOT NULL,
+            addedAt INTEGER NOT NULL,
+            PRIMARY KEY(itemType, itemId)
+          )
+          """.trimIndent()
+        )
+      }
+    }
+
     @Volatile
     private var INSTANCE: RbxForgeDatabase? = null
 
@@ -144,7 +202,10 @@ abstract class RbxForgeDatabase : RoomDatabase() {
           context.applicationContext,
           RbxForgeDatabase::class.java,
           "rbxforge_db",
-        ).build().also { INSTANCE = it }
+        )
+          .addMigrations(MIGRATION_1_2)
+          .build()
+          .also { INSTANCE = it }
       }
     }
   }
