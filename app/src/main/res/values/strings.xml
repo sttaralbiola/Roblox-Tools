@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RbxForge</string>
+    <string name="app_subtitle">Obsidian Utility Suite</string>
+    <string name="tab_vault">Vault</string>
+    <string name="tab_tools">Tools</string>
+    <string name="tab_changers">Changers</string>
+    <string name="tab_auto">Auto</string>
+    <string name="tab_safety">Safety</string>
+
+    <string name="warning_banner_title">Security Warning: .ROBLOSECURITY Cookie</string>
+    <string name="warning_banner_body">Your session cookie grants full account access. RbxForge encrypts it locally on this device using Android Keystore and communicates strictly with official https://*.roblox.com APIs.</string>
+    <string name="action_acknowledge_continue">I Understand, Continue</string>
+    <string name="action_connect_cookie">Connect Cookie</string>
+    <string name="action_clear_vault">Panic Wipe Vault</string>
+    <string name="action_logout_session">Invalidate Session</string>
+
+    <string name="cd_app_logo">RbxForge emblem</string>
+    <string name="cd_security_shield">Security warning shield</string>
+    <string name="cd_vault_hero">Obsidian titanium background</string>
+    <string name="cd_automation_bg">Carbon automation console background</string>
+    <string name="cd_avatar_headshot">Roblox avatar headshot</string>
+    <string name="cd_toggle_visibility">Toggle cookie visibility</string>
+    <string name="cd_paste_clipboard">Paste from clipboard</string>
+    <string name="cd_refresh">Refresh data</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_warning_info">Open security notice</string>
+    <string name="cd_remove_account">Remove account from local vault</string>
+</resources>

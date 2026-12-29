@@ -1,0 +1,6 @@
+{
+  "name": "RbxForge",
+  "description": "Premium black and grey Roblox utility suite featuring local cookie vault with security warnings, account & game lookups, profile/avatar changers, bulk cleaners, and live automations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
