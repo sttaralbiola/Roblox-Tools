@@ -4,12 +4,12 @@ Android utility suite built with Kotlin, Jetpack Compose, and Material 3.
 
 ## How to Build & Download the APK on GitHub
 
-This repository includes a ready-to-use GitHub Actions workflow at `.github/workflows/build.yml`.
+This repository includes a ready-to-use GitHub Actions workflow at `.github/workflows/build-apk.yml`.
 
 1. Push this project to your GitHub repository (`main` or `master` branch).
 2. Open the **Actions** tab on GitHub.
-3. Click the **Build Android APK** workflow run (or tap **Run workflow** to trigger it manually).
-4. Once it finishes, scroll down to **Artifacts** and download **`RbxForge-debug-apk`**.
+3. Click the **Build RbxForge APK** workflow run (or tap **Run workflow** to trigger it manually).
+4. Once it finishes, scroll down to **Artifacts** and download **`RbxForge-APK`**.
 5. Extract the `.zip` file and install `RbxForge-debug.apk` on your Android phone.
 
 > **Tip:** To automatically publish the APK under **Releases**, push a version tag such as `v1.0.0`:
